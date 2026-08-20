@@ -1,0 +1,1142 @@
+#!/usr/local/bin/perl
+
+# Copyright @ 2002, The Institute for Genomic Research (TIGR).
+# All rights reserved.
+#
+# This software is provided "AS IS".  TIGR makes no warranties, express or
+# implied, including no representation or warranty with respect to the
+# performance of the software and derivatives or their safety,
+# effectiveness, or commercial viability.  TIGR does not warrant the
+# merchantability or fitness of the software and derivatives for any
+# particular purpose, or that they may be exploited without infringing the
+# copyrights, patent rights or property rights of others.
+#
+# This software program may not be sold, leased, transferred, exported or
+# otherwise disclaimed to anyone, in whole or in part, without the prior
+# written consent of TIGR.
+
+use strict;
+use DBI;
+use TIGR::Foundation;
+
+our $COPYRIGHT = q~
+REPuter(c) Copyright University of Bielefeld, Germany (www.genomes.de).
+Used by permission.  Please cite REPuter in any work using repeatFinder
+~;
+
+our $VERSION = '3.7';
+our $REVISION = (qw$Revision: 1.15 $)[-1];
+our $VERSION_STRING = "$VERSION (Build $REVISION)";
+
+my $base = new TIGR::Foundation;
+my $user = getpwuid($<);
+
+my $seqcoord = "seq.coord." . $$;
+my $REPUTER = "/usr/local/bin/repfind";
+my $CLUSTER = "/usr/local/bin/repeatCluster";
+
+our @DEPENDS = 
+    (
+     $REPUTER,
+     $CLUSTER,
+     "TIGR::Foundation",
+     "closure..asm_feature",
+     "closure..assembly",
+     "closure..asmbl_link",
+     "closure..bases",
+     "closure..sequence",
+     "track..library",
+    ); 
+
+my $HELPTEXT = qq~
+  repeatFinder <input_params> <output_params> <repeat_options> <db_params>
+               <general_options>
+  input_params:
+        -s <nseq>     sequences: minimum number of sequences in an assembly
+               	      any assembly with fewer sequences is ignored. Default: 2
+        -a <fname>    assemblies: file containing a list of assemblies on 
+                      which we run repeatFinder. If not provided, either 
+                      -A or -b must be provided instead
+        -A  	      latest assembly: run the repeat finder on all latest
+               	      assemblies.  If not provided, either -a or -b must be 
+                      provided instead
+        -b <bac_id>   bac id: bac on which we run the repeat finder.  If not
+               	      provided, either -A or -a must be provided instead
+        -in <infile>  input file name in case we dont use the database.  Must
+                      be a fasta file.
+
+  output_params:
+        -out <outfile>Output file name in case we avoid database
+        -f            Force overwrite of database feature records
+
+  repeat_options:
+        -i <perc_id>  percent identity:   Default is 97
+        -g <gap_len>  gap: the maximum gap between repeats combined into
+               	      a class. Default: 40
+        -r <rep_len>  repeat length: minimum length of exact repeats. 
+        	      Default: 200
+
+  db_params:
+        -D <db>       database: which database to use.  Must be provided
+        -S <server>   sybase server: which server to use.  Default: SYBTIGR
+        -U <user>     user: sybase user ID.  Must be provided
+        -P <pass>     database password.  You\'ll be prompted for it anyway.
+                     
+        
+  general_options:  
+        -help         print help message (this page)
+        -V|version    print version
+        -depend       print the program and database dependency list   
+        
+~ . $COPYRIGHT;
+
+$base->addDependInfo(@DEPENDS);
+$base->setHelpInfo($HELPTEXT);
+$base->setVersionInfo($VERSION_STRING);
+
+# general constants
+# program will bail if its run in an area that has more than this amount
+#  used in the "avail" column of the output (* 1000) from "df -k .".
+#  VADIM tells me that's going to equal 50Meg.
+my $DISK_LIMIT = 50000000;
+
+my $FEAT_TYPE = "AUTO_RPT"; #Identifies repeat in asm_feature table
+my $FASTA_FILE_LEN = 60;
+
+# this refers to finding possible overlap between repeat regions.
+#  repeats that are found within this overlap will be combined.
+#  user can respecified.
+my $OBJECT_SPACING = 40;
+
+# defaults for skimming the btab, can be respecified by user.
+# these values do not mean what they used to.  In the new setup
+# PER_ID represents the percent identity allowed for overlapping
+# repeats.  Thus, if we only allow gapped repeats it should be
+# set to 0.
+my $PER_ID = 97; # originally 97;
+
+my $REPEAT_LENGTH = 200; # Default Minimum repeat length reported as output
+my $REPUTER_LENGTH = 50; # Default Minimum repeat length for repFind
+my $SEQUENCE_NUMBER = 2; # the number of sequences in assemblies that are used
+                         # for analysis.
+
+
+# repeat options
+my $ident;         # percent identity
+my $repeat_length; # length over which percent identity is computed
+my $reputer_length = $REPUTER_LENGTH;
+my $len = $REPEAT_LENGTH;
+my $per_id = $PER_ID;
+my $seq_num = $SEQUENCE_NUMBER;;
+my $gap = $OBJECT_SPACING;
+my $erate ;
+
+# input options
+my $asm_latest;
+my $asm_list;
+my $bac_id;
+my $infile;
+
+# output options
+my $outfile;
+
+# DB params
+my $server = "SYBTIGR"; 
+my $dbtype = "Sybase";
+my $database;
+my $password;
+my $user_name = $user;
+my $force;             # force database to be overwritten
+
+my $result = $base->TIGR_GetOptions
+    (
+     "A"        => \$asm_latest, 
+     "a=s"      => \$asm_list,
+     "r=i"      => \$len,
+     "g=i"      => \$gap,
+     "i=f"      => \$erate,
+     "j=f"      => \$per_id,
+     "b=i"      => \$bac_id,
+     "s=i"      => \$seq_num,
+     "S=s"      => \$server,
+     "D=s"      => \$database,
+     "U=s"      => \$user_name,
+     "P=s"      => \$password,
+     "in=s"     => \$infile,
+     "out=s"    => \$outfile,
+     "f"        => \$force
+     );
+
+if ($result == 0){
+    $base->bail("Command line processing failed.  See -h option");
+}
+
+# check that the correct input was provided
+my $in = 0;
+$in++ if (defined $asm_latest || 
+          defined $asm_list || 
+          defined $infile ||
+          defined $bac_id);
+
+if ($in != 1){
+    $base->bail("You must provide exactly one of -A, -a, -in, or -b"); 
+}
+
+if (!defined $infile && !defined $database){
+    $base->bail("Options -A, -a, -b require you to provide a database with -D");
+}
+
+if (defined $database){
+    if (defined $infile){
+        $base->bail("Option -D is incompatible with option -in");
+    }
+    if (! defined $password){
+        print STDOUT "Password for $user_name: ";
+        system('stty', '-echo');
+        chop($password = <STDIN>);
+        system('stty', 'echo');
+        print "\n";
+    }
+}
+
+if (defined $infile && ! defined $outfile){
+    $outfile = "$infile.repeats";
+}
+
+if (!defined $erate){
+    $erate = 100 - $PER_ID;
+} else {
+    $erate = 100 - $erate;
+}
+
+############################################################
+## still need to implement: 
+##  an exclude file.
+##
+## a MAJOR problem is that it doesnt deal with repeats that are already
+##  in the database. I dunno what to do about this.
+##
+## forward tracking of repeats is also going to be a BIG problem.
+##
+## the size of the search file should be compared to the library file.
+##
+############################################################
+
+############################## BODY ##############################
+
+print STDOUT "RepeatFinder running...\n";
+my $db_file;
+my $dbproc = undef;
+my @asmbl_id_list;
+
+if (defined $database){
+    $dbproc = 
+        ConnectToDb($server, $dbtype, $user_name, $password, $database); 
+
+    @asmbl_id_list = get_asmbl_id_list($dbproc, $seq_num, $asm_list, 
+                                       $bac_id, $asm_latest);
+
+# this program should definitely be smarter than this. 
+    if (! defined $outfile && 
+        get_feat_class_count($dbproc, @asmbl_id_list) != 0) { # bail for now.
+        if (! defined $force){
+            $base->bail("Unable to upload repeats because features already " .
+                        "exist for the selected assemblies.  If you want to " .
+                        "overwrite use -f option.");
+        } else {
+            print STDOUT "You are about to overwrite the asm_feature table\n";
+            select STDOUT; $| = 1;
+            print STDOUT "Are you sure (yes/no)? ";
+            my $response = <STDIN>;
+            if ($response =~ /^[yY]/){
+               $base->logLocal("Overwriting database");
+               reset_feat_table($dbproc, @asmbl_id_list);
+            } else {
+               chomp $response;
+               $base->bail("you said \"$response\" so I'll give up...");
+            }
+        } # if ! defined $force
+    }
+    print STDOUT "Loading sequence data from database tables...\n";
+    $base->logLocal("Loading sequence data from database tables...", 1);
+
+    $db_file = make_db_file($dbproc);
+    $dbproc->disconnect;
+} else {
+    $db_file = $infile;
+}
+
+#### Not-so-new repeat finder 
+$base->logLocal("reputer_run($db_file, $reputer_length, $gap, $erate)", 1);    
+
+my $rfile = reputer_run($db_file, $reputer_length, $gap, $erate);
+
+$base->logLocal(sprintf("load_results(%s, %s, %s, %s, %s, %s)", 
+                        $dbproc, $rfile, $database, $user_name, 
+                        $gap, $len), 1);
+
+my $repeats_were_found;
+if (defined $database){
+    $dbproc = ConnectToDb($server, $dbtype, $user_name, $password, $database);
+}
+
+# dbproc and database need not be defined
+$repeats_were_found = load_results($dbproc, $rfile, $database, 
+                                   $outfile, $gap, $len);
+
+# remove the file we created
+if ($base->getDebugLevel() < 5){
+    if (! defined $infile){
+        unlink ("$db_file") or $base->bail ("Cannot remove $db_file");
+    }
+    unlink ("$rfile") or $base->bail("Cannot remove $rfile");
+    unlink ("$seqcoord") or $base->bail ("Cannot remove $seqcoord");
+}
+
+if (defined $database){
+    $dbproc->disconnect;
+}
+
+###########################BODY ENDS##############################
+
+exit(0);
+
+
+
+#========= SUBROUTINES ============#
+
+# make_db_file
+# pulls a multi-fasta file corresponding to the selected assemblies
+sub make_db_file {
+    ($dbproc) = @_;
+    
+    my @list = @asmbl_id_list;    
+    my $asmbl_id = 0;
+    my $tmp = "";
+    my $i = 0;
+    
+    # input: a list of asmbl_ids. 
+    # 
+    # output: a multiple fasta file of the assembly sequences
+    # associated with those asmbl_ids.
+    #
+    # function makes an attempt to make sure there's reasonable
+    #  disk capacity by calling outta_disk_capacity().
+
+    $base->bail("not enough room to create db of sequences\n" . 
+                "Disk limit: $DISK_LIMIT\n") 
+        if (outta_disk_capacity());
+
+    $tmp = ".repeat_db_tmp." . $$;
+    open(TMP, ">$tmp") || $base->bail("can't write \"$tmp\": $!");
+    my $seq = "";
+    foreach $asmbl_id (@list) {
+        $seq = get_seq($dbproc, $asmbl_id);
+        print TMP ">$asmbl_id\n";
+        for ($i = 0; $i <= length($seq); $i += $FASTA_FILE_LEN) {
+            print TMP substr($seq, $i, $FASTA_FILE_LEN) . "\n";
+        }
+    }
+    close(TMP);
+
+    $base->bail ("used too much disk to create db of sequences") 
+        if (outta_disk_capacity());
+
+    return($tmp);
+} # sub make_db_file
+
+
+# outta_disk_capacity
+# tries to figure out if there's enough space left on the device
+sub outta_disk_capacity { # I am so polite
+    my $cmd = "";
+    my $space = "";
+    my $r = "";
+    
+    # returns 0 if a system call to df informs the function 
+    #  that there's > than $DISK_LIMIT disk usage. this could
+    #  be handled more artfully because just looking at the
+    #  the percentage of the disk used means very little in
+    #  comparison to what the disk usage of this program may 
+    #  be. I'm basically forcing the user to never use
+    #  an area that has less than $DISK_LIMIT capacity.
+
+    $r = 0;
+    $cmd = "df -k .";
+    $base->logLocal("Checking disk space: $cmd", 1);
+    open(CMD, "$cmd|") || $base->bail ("cannot run command \"$cmd\": $!");
+    
+    while(<CMD>) {
+        if (/^\s/) {
+            my @splitspace = split(/\s+/);
+            $space = $splitspace[3] * 1000;
+            print ":: $splitspace[3] :: $_\n";
+            $r = 1 if (length($space) > 0 && $space <= $DISK_LIMIT);
+        }
+    }
+    close(CMD);
+    return($r);
+} # sub outta_disk_capacity
+
+
+
+# reputer_run
+# this is where we run the wonderful reputer program
+sub reputer_run{
+    my($db_file, $repeat_length, $gap, $ident) = @_;    
+    
+# Identification of the  options       
+   
+    unless (-r "$db_file") {
+        $base->bail("can't read file \"$db_file\"");
+    }
+    my $i = 0;
+    my $realseq = "real.seq."      . $$;
+    my $reputerout = "reputer."        . $$;
+    my $outmapname   = "Repeat.mfasta." . $$;
+    my $id           = $$;
+    my $command = "";
+    my @allr;
+    
+#INPUT the file in multiple fasta format and transform it into a one sequence
+# file
+
+    my ($mfasta, @seqcoord) = data_input($db_file);
+
+# outfile1 contains all the sequences concatenated into a single one
+    open (outfile1, ">$realseq") 
+        || bail ("Cannot open \"$realseq\": $!\n");
+    print outfile1 ">all.data\n";
+    for ($i = 1; $i <= length($mfasta); $i++) {
+        print outfile1 substr($mfasta, $i - 1, 1);
+        if (($i % 60) == 0) {
+            print outfile1 "\n";
+        }
+    }
+    close(outfile1);
+
+# and outfile2 contains the coordinates of the initial sequences so that 
+# we can later untangle the whole file
+    open( outfile2, ">$seqcoord") 
+        || $base->bail ("Cannot open \"$seqcoord\": $!");
+    for $i (0 .. $#seqcoord) {
+        print outfile2 "\t  @{$seqcoord[$i]} \n";
+    }
+    close(outfile2);
+
+####REPUTER CALL######
+    my $retval =
+        Reputer_call($repeat_length, $realseq, $ident, 
+                     $reputerout, @seqcoord);    
+
+    if ($retval != 0){
+        $base->bail("Reputer call failed with error code: $retval");
+    }
+
+# up to here we've created 6 files that should probably be erased. 
+    if ($base->getDebugLevel() < 5){
+        unlink ("$realseq") or $base->bail ("Cannot remove \"$realseq\": $!");
+    }
+    return($reputerout);
+} # sub reputer_run
+
+################################
+sub data_input{
+    my($db_file) = @_;
+    my($indS, $seq, $index, $index1, $prev_asmbl, $line, 
+       $asmbl_id, $mfasta, @seqcoord, $i);
+    open(SF, $db_file) || $base->bail ("can't open file \"$db_file\": $!\n");
+
+    $seq = "";
+    $mfasta = "";
+    $index = 0;
+    $index1 = 1;
+    $indS = 0;
+    $prev_asmbl = 0;
+    # this section would greately benefit from TIGR::FASTAreader
+    while  ($line = <SF>) {
+        if ($line =~ /^>(\S+)/) { #Id are all non-space characters.
+            $asmbl_id = $1;
+            if(!$prev_asmbl) {
+        	$prev_asmbl = $1;
+            }
+            if (substr($seq, 0, 1) =~ /[ATGC]/){
+        	$seqcoord[$indS][0] = $prev_asmbl;
+        	$seqcoord[$indS][1] = $index1;
+        	$indS++;
+        	$prev_asmbl = $asmbl_id;
+        	$seq =~ s/\s+//g;
+        	$mfasta .= $seq;
+        	for ($i = 1; $i <= length($seq); $i++) {
+        	    $index++;
+        	}
+        	$index1 = $index+1;
+            }
+         
+            $seq = "";
+        } else {
+            $seq .= $line;
+        }
+    } # while ($line = <SF>)
+ 
+    $seqcoord[$indS][0] = $asmbl_id;
+    $seqcoord[$indS][1] = $index1;
+    $indS++;
+    $seq =~ s/\s+//g;
+    $mfasta .= $seq;
+    for ($i = 1; $i <= length($seq) ; $i++) {
+        $index++;
+    }
+    $asmbl_id = -1;
+    $seqcoord[$indS][0] = $asmbl_id;
+    $seqcoord[$indS][1] = $index;
+ 
+    return($mfasta, @seqcoord);
+} # sub data_input
+
+###################
+sub Reputer_call{
+    my($rlength, $realseq, $erate, $reputerout, @seqcoord) = @_;
+    my($line);
+    my $cmd = 
+        "$REPUTER -f -p -r -l $rlength -best 50000 -erate $erate $realseq " .
+        "> $reputerout";
+    $base->logLocal("running reputer: $cmd", 1);
+    
+    print STDOUT "$COPYRIGHT\n";
+
+    system($cmd);
+
+    my $ret = $? >> 8;
+
+    return $ret;
+    
+} # sub Reputer_call
+
+###########################
+sub get_asmbl_id_list {
+    my ($dbproc, $seq_num, $asm_list, $bac_id, $asm_latest) = @_;
+    my ($query, $ret, @x, @l);
+    
+    # input: three possible options: a bac_id, a file containing a list of
+    #  assemblies, or the request to get all assemblies (typically for a
+    #  bacterial project).
+    # 
+    # output: a list of asmbl_ids. the assemblies corresponding to these
+    #  asmbl_ids will be pulled down to disk in make_db_file.
+    # 
+    
+    if ($asm_list) {
+        open(F_IN,"$asm_list") || 
+            $base->bail ("can't open file \"$asm_list\": $!");
+        while(<F_IN>) { #???
+            s/\s.*//g;
+            s/\n//;
+            push(@l,$_);
+        }
+        close(F_IN);
+    } else {
+        if ($asm_latest) {
+            $query = "select distinct a.asmbl_id"
+        	. " from assembly a, asmbl_link l"
+        	. " where a.asmbl_id=l.asmbl_id"
+        	. " and l.asmbl_id=latest_asmbl"
+        	. " and seq\# > $seq_num";
+            
+        } elsif ($bac_id) {
+            $query = "select distinct a.asmbl_id"
+        	. " from assembly a, asmbl_link l"
+        	. " where a.asmbl_id=l.asmbl_id"
+        	. " and l.asmbl_id=latest_asmbl"
+        	. " and seq\# > $seq_num"
+        	. " and bac_id=$bac_id";	    
+        }
+        
+        $base->logLocal("Getting assembly list with query: $query", 1);
+        @l = do_sql($dbproc, $query);
+    }
+    
+    return(@l);
+} # sub get_asmbl_id_list
+
+# get_feat_class_count finds the number of repeat entries
+# in the database for the selecte assemblies
+sub get_feat_class_count {
+    my ($dbproc, @l) = @_;
+
+    my $c = 0;
+    
+    my $query = qq~ 
+        select count(*)
+        from asm_feature
+        where feat_type = \"$FEAT_TYPE\"
+          and asmbl_id = ?
+            ~;
+
+    $base->logLocal("Getting feature count with query $query", 1);
+    my $qh = $dbproc->prepare($query) 
+        || $base->bail("Cannot prepare feature query \"$query\"");
+
+    for (my $i = 0; $i <= $#l; $i++){
+        $qh->execute($l[$i]) || $base->bail("Query \"$query\" failed");
+        while (my $lineref = $qh->fetchrow_arrayref){
+            $c += $$lineref[0];
+            $base->logLocal("found $$lineref[0] repeats for assembly $l[$i]",2);
+        }
+    }
+    $qh->finish();
+
+    return($c);
+} # sub get_feat_class_count
+
+# cleans up all the records in the feature table that correspond to 
+# the assemblies passed as parameter
+sub reset_feat_table
+{
+    my ($dbproc, @l) = @_;
+
+    my $query = qq~ 
+        delete
+        from asm_feature
+        where feat_type = \"$FEAT_TYPE\"
+          and asmbl_id = ?
+            ~;
+
+    $base->logLocal("Cleaning up feature table: $query", 1);
+    my $qh = $dbproc->prepare($query) 
+        || $base->bail("Cannot prepare feature query \"$query\"");
+
+    for (my $i = 0; $i <= $#l; $i++){
+        $qh->execute($l[$i]) || $base->bail("Query \"$query\" failed");
+    }
+    $qh->finish();
+}
+
+sub do_sql {
+    my ($dbproc, $query) = @_;
+    my(@x, @results);
+    my($i, $result, @row);
+    
+    my $delimeter = "\t";
+    my $statementHandle = "";
+    
+    $base->logLocal("Running SQL query $query", 2);
+    $statementHandle = $dbproc->prepare($query);
+    if (!defined $statementHandle) {
+        $base->bail("Cannot prepare statement: $DBI::errstr");
+    }
+
+    $statementHandle->execute() || $base->bail("failed query: $query");
+    if($statementHandle->{syb_more_results} ne "") {
+        while ( @row = $statementHandle->fetchrow() ) {
+            push(@results,join($delimeter,@row));
+        }
+    }
+
+    #release the statement handle resources
+    $statementHandle->finish;
+    return(@results);
+} # sub do_sql
+
+sub ConnectToDb {
+    my($server, $dbtype, $user, $passwd, $db) = @_;
+    my($dbproc);
+    
+    $dbproc = (DBI->connect("dbi:$dbtype:server=$server", $user, $passwd));    
+    if (!defined $dbproc ) {
+        $base->bail("Cannot connect to Sybase server: $DBI::errstr");
+    }
+    $dbproc->do("use $db");
+    return($dbproc);
+} # sub ConnectToDb
+
+sub create_name {
+    my($i, $name) = @_;
+
+    # input : a number (rpt instance), and a base portion of a name.
+    # output: a final name for the repeat.
+    # so for example, if you have 5 repeats of the same class,
+    #  which will begin with "RPT12", they will be assigned the
+    #  names: RPT12A ($i=0), RPT12B, RPT12C, RPT12D, RPT12E ($i=4).
+    # If $i is greater than $ALPHABET_LENGTH, the letters will wrap;
+    # ie. RPT12AA (i=26), RPT12AB (i=27) ... RPT12ZY ($i=700) ...
+
+    my $ALPHABET_START = 65;                    # ASCII start of alphabet
+    my $ALPHABET_LENGTH = 26;
+
+    my @label = ();                             # this goes after $name
+    my $num_digits = 1;                         # number of "digits" in label
+    my $offset_incr = 0;                        # offset step val., n ^ power
+    my $offset_val = 0;                         # offset total
+    my $i_copy = $i;                            # copy of i, to modify
+
+    # Calculate the offset and digits.
+    my $old_offset = $offset_val;
+    while ( $i >= $offset_val ) {
+       if ( $offset_incr == 0 ) {
+          $offset_incr = 1;
+       }
+       $old_offset = $offset_val;
+       $offset_incr *= $ALPHABET_LENGTH;
+       $offset_val += $offset_incr;
+       $num_digits++;
+    }
+    $offset_val = $old_offset;
+    $num_digits--;
+
+    # Compute the values for each digit.  Use a dividend / remainder method.
+    # Chop off any extraneous lower order material that will only confuse this.
+    my $adjusted_i = $i - $offset_val;          # initial value for compute
+    my $digit_place;                            # loop controller
+    for ( $digit_place = 0; $digit_place < $num_digits; $digit_place++ ) {
+       my $i_dividend = int ( $adjusted_i / $ALPHABET_LENGTH );
+       my $i_remainder = $adjusted_i - ( $i_dividend * $ALPHABET_LENGTH );
+       my $letter_val = chr ($i_remainder + $ALPHABET_START );
+       $adjusted_i = $i_dividend;
+       unshift @label, $letter_val;             # update with right shifted val
+    }
+    return $name . join '', @label;
+} # sub create_name
+
+sub write_ORF_to_db {
+    my($dbproc, $db, $person, $id, $feat_name, 
+          $end5, $end3, $feat_class) = @_;
+    my($ret, @x, $query, $feat_id, $prog);
+
+    my $FEAT_TYPE = "AUTO_RPT";
+    # input: a row of asm_feature information.
+    # output: the feat_id of that row after it gets loaded.
+
+    $prog = $0;
+    $prog =~ s/.*\///;
+    
+    $feat_name = $feat_name;
+    
+    $query = "insert asm_feature(feat_type, feat_class, feat_method,"
+        . " end5, end3, assignby, date, feat_name, asmbl_id, change_log)"
+        . " values (\"$FEAT_TYPE\", \"$feat_class\", \"$prog\","
+        . " $end5, $end3, \"$person\", getdate(), \"$feat_name\", $id, 0)\n";
+
+    $base->logLocal("Inserting features with query: $query", 1);
+
+    $feat_id = RunMod($dbproc, $query);    
+
+    return($feat_id);
+} # sub write_ORF_to_db 
+
+sub RunMod {
+    my($dbproc, $query) = @_;
+    my($statementHandle, $result);
+
+    $base->logLocal("Running query: $query", 2);
+    $statementHandle = $dbproc->prepare($query);
+    if ( !defined $statementHandle) {
+        $base->bail("Cannot prepare statement: $DBI::errstr");
+    }
+    $statementHandle->execute();
+    $statementHandle->finish;
+    
+    return($result);
+} # sub RunMod
+
+
+sub get_seq {
+    my($dbproc, $id) = @_;
+    my($s, $seq_len, $query, @x);
+    
+    ###### query 1
+    $query = "select datalength(sequence) from assembly"
+    . " where asmbl_id=$id";
+    
+    $base->logLocal("Getting assembly length with query: $query", 1);
+    $seq_len = single_sql($dbproc, $query);
+    
+    ###### query 2
+    $query = "set textsize $seq_len";
+    
+    do_sql($dbproc, $query);
+    
+    ###### query 3
+    $query = "select sequence from assembly"
+    . " where asmbl_id=$id";
+
+    $base->logLocal("Getting assembly sequence with query: $query", 1);
+    $s = single_sql($dbproc, $query);
+    
+    return($s);
+} # sub get_seq
+
+sub single_sql {
+    my ($dbproc, $query) = @_;
+    my ($statementHandle, @x, $result);
+    my ($i, $result, @row);
+        
+    $base->logLocal("Running query: $query", 2);
+    $statementHandle = $dbproc->prepare($query);
+    if ( !defined $statementHandle) {
+        $base->bail("Cannot prepare statement: $DBI::errstr");
+    }
+
+    $statementHandle->execute() || $base->bail("failed query: $query");
+    if($statementHandle->{syb_more_results} ne "") {
+        while ( @row = $statementHandle->fetchrow() ) {
+            $result = $row[0];
+        }
+    }
+    #release the statement handle resources
+    $statementHandle->finish;
+    return($result);
+} # sub single_sql
+
+sub getAsmblId {
+        my($lend, $rend) = @_;
+        my($asmblId, $curasmlend, $prevasmlend, $count);
+        my(%asms, %asmrange);
+        
+        $asmblId = undef;
+        $count = 1;
+        $prevasmlend = 1;
+        open(SEQCOORD, "$seqcoord") || 
+            $base->bail ("Cannot open \"$seqcoord\": $!");
+        $count = 1;
+        while (<SEQCOORD>) {
+          chop;      
+          s/\n//;
+          s/\t//;
+          split(/[ ]+/);
+          $asms{$count} = $_[1];
+          $asmrange{$_[1]} = $_[2];
+          $count++;      
+        }
+        close(SEQCOORD);
+    	
+        $count = 1;
+        $curasmlend = $asmrange{$asms{$count}};
+        
+        while ($lend >= $curasmlend) {
+          $count++;
+          $prevasmlend = $curasmlend;
+          $curasmlend = $asmrange{$asms{$count}};	  	  
+        }
+        
+        if ($rend < $curasmlend) {
+          $asmblId = $asms{--$count};
+          $lend = $lend - $prevasmlend + 1;
+          $rend = $rend - $prevasmlend + 1;
+        }
+        return($asmblId, $lend, $rend);
+}
+
+sub load_results { 
+    my($dbproc, $f1, $db, $user, $gap, $repeat_length) = @_;
+    my($repeat_pairs, @rows);
+    my($repeat_pairs, $repeat_total, %repeat_struct);
+    my($count, $cmd, $region_id, $asmbl_id, $lend, $rend, $dir, 
+       $line, $query, $retval);
+    my($class_count, $count, $maxRegionId, $i, $j, $k, $merged, $asmblId);
+    my($repeat_pairs_found, $region_id1, $region_id2, $feat_name);
+    my %repeatPair1 = ();
+    my %repeatPair2 = ();
+    my %combined = ();
+    
+    my ($lend1, $lend2, $rend1, $rend2, $asmbl_id1, $asmbl_id2, $dir1, $dir2);
+    
+    $maxRegionId = 0;
+       
+    # input: two lists. the lists represent a series of intervals
+    #  that are known to match each other (e.g., A matches B, C matches D).
+    #
+    # many intervals overlap. but the intervals can actually represent
+    #  the -same- region of an assembly. intervals are assigned 
+    #  a single unique identifier (e.g., A and C overlap are assigned
+    #  the region_id 4). 
+
+    $repeat_pairs = ".repeat_pairs." . $$;
+
+    # going to create a list of each region that matches each
+    #  other. we'll also create a structure containing information 
+    #  about each region.        
+    
+    my $region_count = 1;
+    open(F_OUT, ">$repeat_pairs") || die "cannot write $repeat_pairs";
+    open(F_IN,"$f1") 
+        || die "cannot open file: $f1 "; # this is the reputer output file
+    $repeat_pairs_found = 0;
+    my $maxRegionId = 0;
+    
+    print STDOUT "Merging repeat data...\n";
+    
+    while(<F_IN>) {
+        if (/^\#/) { #comment line
+            next;
+        }
+        $_ =~ s/^\s*//;
+        chomp;
+        split(/ +/);
+
+        $rend = $_[0] + $_[1];
+        
+        ($asmblId, $lend, $rend) = getAsmblId($_[1], $rend);
+        if (defined $asmblId) {
+          ($region_id1, %repeat_struct) 
+            = assign_region_id($asmblId, $lend, $rend, $gap, %repeat_struct);
+        
+          $rend = $_[4] + $_[3];
+        
+          ($asmblId, $lend, $rend) = getAsmblId($_[4], $rend);
+        }
+        
+        if (defined $asmblId) {
+        
+          ($region_id2, %repeat_struct) 
+            = assign_region_id($asmblId, $lend, $rend, $gap, %repeat_struct);
+
+          $repeatPair1{$repeat_pairs_found} = $region_id1;
+          $repeatPair2{$repeat_pairs_found} = $region_id2;
+          $maxRegionId = max($maxRegionId, $region_id1);
+          $maxRegionId = max($maxRegionId, $region_id2);
+          $combined{$region_id1} = 0;
+          $combined{$region_id2} = 0;
+        
+          $repeat_pairs_found++;
+        }
+    }
+    
+    # Now, go through regions to combine into bigger regions.    
+    $merged = -1;
+    
+    while ($merged != 0) {
+     $merged = 0;
+     for ($i = 0; $i <= $maxRegionId; $i++) {
+      $lend1 = $repeat_struct{$i} -> {'lend'};
+      $rend1 = $repeat_struct{$i} -> {'rend'};
+      $dir1 = $repeat_struct{$i} -> {'dir'};
+      ($lend1, $rend1) = ($rend1, $lend1) if ($dir EQ "R");
+      $asmbl_id1 = $repeat_struct{$i} -> {'asmbl_id'};
+      for ($j = $i + 1; $j <= $maxRegionId; $j++) {        
+        if (($combined{$i} == 0) && ($combined{$j} == 0)) {
+          $lend2 = $repeat_struct{$j} -> {'lend'};
+          $rend2 = $repeat_struct{$j} -> {'rend'};
+          $dir1 = $repeat_struct{$i} -> {'dir'};
+          $dir2 = $repeat_struct{$j} -> {'dir'};
+          ($lend1, $rend1) = ($rend1, $lend1) if ($dir EQ "R");
+          ($lend2, $rend2) = ($rend2, $lend2) if ($dir EQ "R");
+          $asmbl_id1 = $repeat_struct{$i} -> {'asmbl_id'};
+          $asmbl_id2 = $repeat_struct{$j} -> {'asmbl_id'};
+          if (($asmbl_id1 == $asmbl_id2) && 
+              overlap($lend1, $rend1, $lend2, $rend2, $gap)) {
+            $merged++;
+            $repeat_struct{$i} -> {'lend'} = min($lend1, $lend2); # always 
+            $repeat_struct{$i} -> {'rend'} = max($rend1, $rend2); # max. span 
+            $combined{$j} = 1;     
+            for ($k = 0; $k < $repeat_pairs_found; $k++) {
+              if ($repeatPair1{$k} == $j) {
+                $repeatPair1{$k} = $i;
+              } 
+              if ($repeatPair2{$k} == $j) {
+                $repeatPair2{$k} = $i;
+              }
+            }                                   
+          }					
+        }	
+       }
+      }
+    }        
+    
+    for ($i = 0; $i < $repeat_pairs_found; $i++) {
+      print F_OUT "$repeatPair1{$i} $repeatPair2{$i}\n";
+    }
+    
+    close(F_OUT);
+    
+    # now I have a file of regions that matches each other:
+    #  line1: region_id1 region_id2
+    #  line2: region_id2 region_id21
+    #  line3: region_id21 region_id1
+    #
+    # the program cluster puts all of these regions on to one line:
+    #  line1: region_id1 region_id2 region_id21
+    # in other circles we would call this clustering. this may be 
+    #  something that you'd be tempted to have the perl 
+    #  code handle, but clustering efficiently is difficult, and anna
+    #  has written a -sweet- C program to handle this.
+    #
+    # a line from cluster will represent a "class", and each repeat     
+    #  from that line will be assigned a unique name. 
+    #
+    # once you have all that information you can load it into the database.    
+    
+    if ($repeat_pairs_found > 0) {
+
+        $cmd = "$CLUSTER < $repeat_pairs";
+        $base->logLocal("clustering repeats into classes: $cmd", 1);
+    
+        open(CMD, "$cmd |") ;
+        $class_count = 1;
+        print STDOUT "Loading repeat data to database...\n";
+        $base->logLocal("Loading repeat data to database...", 1);
+        if (!defined $outfile){
+            $query = "begin transaction";
+            $retval = RunMod($dbproc, $query);
+        } else {
+            open(OUTFILE, ">$outfile") || 
+        	$base->bail("Cannot open \"$outfile\": $!\n");
+            print OUTFILE "#asmId\trepName\tend5\tend3\trClass\n";
+            print OUTFILE "#-----\t-------\t----\t----\t------\n";
+        }
+        while (<CMD>) {
+            s/\n//;
+            $count = 0;
+            foreach $region_id (split(/[ ]+/)) {
+        	  $asmbl_id = $repeat_struct{$region_id} -> {'asmbl_id'};
+        	  $lend = $repeat_struct{$region_id} -> {'lend'};
+        	  $rend = $repeat_struct{$region_id} -> {'rend'};
+        	  $dir = $repeat_struct{$region_id} -> {'dir'};
+                  ($lend, $rend) = ($rend, $lend) if ($dir EQ "R");
+        	  if (($rend - $lend) >= $repeat_length) {
+        	    $feat_name = create_name($count, "RPT" . $class_count);
+
+        	    if (! defined $outfile){
+        		write_ORF_to_db($dbproc, $db, $user, $asmbl_id, 
+        				$feat_name, $lend, $rend, 
+        				$class_count);
+        	    } else {
+        		print OUTFILE "$asmbl_id\t$feat_name\t$lend\t$rend\t" .
+                           "$class_count\n";
+        	    }
+        	    $count++;
+        	  }
+        	
+            }
+            if ($count > 0) {
+              $class_count++;
+            }
+        }
+        if (! defined $outfile){
+            $query = "commit transaction";
+            $retval = RunMod($dbproc, $query);
+        } else {
+            close(OUTFILE);
+        }
+        close(CMD);
+    } else {
+        $base->logLocal("For some reason no repeats were found", 0);
+        print STDERR "For some reason no repeats were found\n!";
+    }
+
+    if ($base->getDebugLevel() < 5){
+        unlink($repeat_pairs) || 
+            $base->bail("Cannot remove \"$repeat_pairs\": $!)");
+    }
+}
+
+sub assign_region_id {
+    my($new_asmbl_id, $lend, $rend, $gap, %s) = @_;
+    my($i, $l, $r, $region_id, $max_id, $dir, $count, $asmbl_id);
+    
+    # input: a count of all the region structures, an asmbl_id, 
+    #  an interval along that assembly, and the whole structure
+    #  of each unique interval.
+    #
+    # output: the result of the following game:
+    # the game is, find if some interval along an assembly 
+    #  is already in the set of intervals that we have.
+    #  if yes, then give that interval the same region_id,
+    #   and return -1.
+    #  if no, then create a new region_id, create a new
+    #   structure for it, and return the new region_id.
+
+    $dir = "F";
+    if ($lend > $rend) { 
+        $dir = "R";
+        ($lend,$rend) = ($rend,$lend);
+    }
+    
+    $region_id = -1;
+    $max_id = 0;
+
+    # true for first function call:
+    $s{'count'} = 0 if(length($s{'count'}) == 0); 
+    $count = $s{'count'};
+
+    for($i = 0; 
+        ($i < $count && $region_id == -1); # bail if an id is assigned.
+        $i++) {
+        $asmbl_id = $s{$i} -> {'asmbl_id'};
+        $l = $s{$i} -> {'lend'};
+        $r = $s{$i} -> {'rend'};
+        
+        # true if interval overlaps.
+        if ($new_asmbl_id EQ $asmbl_id && 
+            overlap($lend, $rend, $l, $r, $gap)) {
+            $s{$i} -> {'lend'} = min($l, $lend); # change these to always 
+            $s{$i} -> {'rend'} = max($r, $rend); #  maximize the span of
+                                                 #  the interval.
+            $region_id = $i;
+        }
+    }
+
+    # if id was not assigned. 
+    #  add the new region to the %s.
+    #  and pop the total count of regions forward
+    if ($region_id == -1) { 
+        $s{$count} -> {'asmbl_id'} = $new_asmbl_id;
+        $s{$count} -> {'lend'} = $lend;
+        $s{$count} -> {'rend'} = $rend;
+        $s{$count} -> {'dir'} = $dir;
+        $region_id = $s{'count'};
+        $s{'count'}++;
+    }
+
+    return ($region_id, %s);
+}
+
+sub overlap {
+    my($e51,$e31, $e52, $e32, $optional) = @_;
+    my($r, $spacing);
+ 
+    if (length($optional) > 0) {
+        $spacing = $optional;
+    } 
+    
+    # find if e51|--------------|e31
+    #              e52|-----------|e32
+    #
+    # or if   e51|--------------|e31
+    #      e52|----------|e32
+
+    ($e51, $e31) = ($e31, $e51) if ($e31 < $e51);
+    ($e52, $e32) = ($e32, $e52) if ($e32 < $e52);
+
+    $r = 0;
+    
+    if (($e52 >= ($e51 - $spacing)) #overlap
+        && ($e52 <= ($e31 + $spacing))) {
+        $r = 1;
+    }
+    if (($e51 >= ($e52 - $spacing)) #overlap
+        && ($e51 <= ($e32 + $spacing))) {
+        $r = 1;
+    }
+ 
+    if (($e51 <= $e52) 
+        && ($e32 <= $e31)) {
+        $r = 1;
+    }
+ 
+    if (($e52 <= $e51)
+        && ($e31 <= $e32)) {
+        $r = 1;
+    }
+    return($r);
+}
+
+sub max {
+    my($x,$y) = @_;
+    return ($x >= $y) ? $x :$y;
+}
+        
+sub min {
+    my($x,$y) = @_;
+    return ($x < $y) ? $x :$y;
+}

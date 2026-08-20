@@ -1,0 +1,187 @@
+Copyright @ 2002, The Institute for Genomic Research (TIGR).  All
+rights reserved.
+
+
+
+INTRODUCTION
+------------
+Before starting, please read the copyright and license notices at the end 
+of this document.
+
+Software Development Group : post-publishing
+Faculty Point of Contact : Owen White
+Software Developer : Anna Glodek
+Description :  another clustering tool (uses same algorith as club)
+Keywords : none
+mailto : ania@tigr.org
+--------------------------------------------------------------------------------
+
+
+						05/05/98
+NAME    
+	repeatCluster
+
+DESCRIPTION
+	clusters pairs of elements into groups (clusters) of matching
+        elements
+USAGE
+
+      repeatCluster [-f] [-o <outfile>] 
+        -f              every element of the cluster has to 
+                        match every other one; this is an more stringent 
+                        version than the transitive closure which is the default 
+        -o <outfile>    report file, stdout by default (not yet implemented)
+        -h              print help message 
+         
+The input data comes from STDIN in the format of a space-separated
+list of pairs of elements (letters, words, accession numbers of
+matching sequences, etc.). The program implements a transitive closure
+algorithm to find groups of matching elements.
+
+The algorithm scans through all pairs and comes out with groups
+(clusters) of elements based on pairing. If there is a pair A-B and
+D-B, then A-B-D will be in the same cluster.
+
+An example list like this:
+D G 
+D E 
+A B 
+A C 
+G E 
+should produce the output:
+D G E 
+A B C 
+when run without the -f option.
+
+Applying the -f option requires that each new element added to the
+group must be in pair with every other element already in the group.
+
+The same input produces:
+D G E 
+A B 
+A C 
+when run with the -f option.
+
+NOTES
+	The program can load data to any two database tables which
+	are in the same type of relationship as the <key_table> and
+	<for_table>. 
+
+	To compile for Linux the declaration of:
+
+	extern char *sys_errlist[];
+
+	must be changed it to:
+
+	extern const char *const sys_errlist[];
+	as listed in /usr/include/stdio.h (on Linux).
+
+	Then it complained about 'gets' being the 'dangerous' function,
+	so the previous:
+
+	   while (gets (line) != NULL )
+   
+	had to be changed to:
+
+	   while (fgets (line, LINELEN, stdin) != NULL )
+
+	since the line array was defined as having the length
+	of LINELEN.
+
+	Test run in CLOSURE/repeatCluster/test/data
+
+cat cluster.input | ../bin/repeatCluster
+D G E K
+A B C Z Q F N U
+
+	... is exactly the same as cluster.expected.output file.
+
+
+ENVIRONMENT
+	SUN SPARCstations, Solaris 5.*
+        C
+
+AUTHOR						
+	Anna Glodek, ext. 3533
+	TIGR 
+	ania@tigr.org, (301) 838-3533
+
+
+
+COPYRIGHT
+---------
+Copyright @ 2002, The Institute for Genomic Research (TIGR).  All
+rights reserved.
+
+This software is provided "AS IS".  TIGR makes no warranties, express
+or implied, including no representation or warranty with respect to
+the performance of the software and derivatives or their safety,
+effectiveness, or commercial viability.  TIGR does not warrant the
+merchantability or fitness of the software and derivatives for any
+particular purpose, or that they may be exploited without infringing
+the copyrights, patent rights or property rights of others. TIGR shall
+not be liable for any claim, demand or action for any loss, harm,
+illness or other damage or injury arising from access to or use of the
+software or associated information, including without limitation any
+direct, indirect, incidental, exemplary, special or consequential
+damages.
+
+This software program may not be sold, leased, transferred, exported
+or otherwise disclaimed to anyone, in whole or in part, without the
+prior written consent of TIGR.
+
+LICENSE
+-------
+NON-EXCLUSIVE SOFTWARE LICENSE AGREEMENT
+
+* The Institute for Genomic Research (TIGR) hereby grants to Licensee a
+nonexclusive, royalty-free license to use, modify and prepare derivative
+works of TIGR Software, which license shall become effective upon
+Licensee's acceptance of the terms of this Agreement and the transfer of
+access instructions to the TIGR Software to Licensee by TIGR.
+
+* "TIGR Software" shall mean the copyrighted software provided by TIGR
+toLicensee that has not been modified by Licensee.  TIGR Software shall be
+provided to Licensee either as source code or object code.  TIGR
+Software may have been developed with grant support from the U.S. Government.
+
+* "Modified TIGR Software" shall mean TIGR Software that has been
+modified by Licensee in accordance with the license granted provided under this
+Agreement.  Licensee shall be free to distribute both TIGR Software and
+Modified TIGR Software, provided that all of the original copyright
+notices and associated disclaimers are duplicated and included with the
+software.
+
+* Title, ownership rights, and intellectual property rights in and to
+TIGR Software shall remain in TIGR or its suppliers, subject to the license
+granted herein. TIGR Software is protected by copyright laws of the
+United States, and under international treaties. Licensee agrees to keep all
+copyright notices affixed to the software (including any back-up copy).
+
+* Licensee acknowledges that TIGR Software is experimental. TIGR
+Software IS PROVIDED "AS IS," AND TIGR MAKES NO REPRESENTATION OR WARRANTY,
+EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION ANY WARRANTIES OF
+MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE OR NONINFRINGEMENT.
+
+* Neither party shall be liable for any claim, demand or action for any
+loss, harm, illness or other damage or injury arising from access to or
+use of TIGR Software or associated information, including without limitation
+any direct, indirect, incidental, exemplary, special or consequential
+damages, even if advised of the possibility of such damages.
+
+* Licensee agrees to cite TIGR and the TIGR Software, in any
+publication, presentation or other work for which TIGR Software was utilized to
+produce or confirm results which are the subject of the publication,
+presentation or work (including the derivation or processing of data to be 
+included in the publication, presentation or work).
+
+* Each party is acting as an independent contractor and not as an agent,
+partner, or joint venturer with the other party for any purpose. Neither
+party shall have any right, power or authority to act or create any
+obligation, express or implied, on behalf of the other.
+
+* This Agreement sets forth the entire agreement between the parties
+with respect to the subject matter hereof. No supplement, modification or
+amendment of this Agreement shall be binding, unless in writing signed
+by a duly authorized representative of each party to the Agreement.
+ 

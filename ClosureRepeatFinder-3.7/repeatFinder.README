@@ -1,0 +1,201 @@
+Copyright @ 2002, The Institute for Genomic Research (TIGR).  All
+rights reserved.
+
+
+
+Program: repeatFinder: Finds repeats within a FASTA file
+Author: Mihai Pop
+
+
+
+INTRODUCTION
+------------
+Before starting, please read the copyright and license notices at the end 
+of this document.
+
+repeatFinder takes as input a file of sequences in FASTA format and outputs a
+list of repetitive sequences by coordinates and sequence identifer, extracted 
+from the definition line.  The repeat-finding engine uses REPuter(c) Copyright
+University of Bielefeld, Germany (www.genomes.de) with permission.   Please 
+cite REPuter in any work using repeatFinder
+
+This document covers only the file-to-file use case of repeatFinder.  All
+other use cases and options not discussed here are TIGR-specific and will only
+work within TIGR
+
+SUPPORTED PLATFORMS
+-------------------
+The program should run on linux, alpha, and sun machines running Perl 
+version 5.6 or later.
+
+INSTALLATION
+------------
+To start with, uncompress the distribution file by typing:
+
+% gzip -dc repeatFinder-3.7.tar.gz | tar -xf -
+
+A directory named 'repeatFinder-3.7' will be created which contains the
+executable, documentation, and other supporting files.
+
+repeatFinder requires repfind (www.genomes.de) and repeatCluster (a Makefile
+for installation of repeatCluster is included in the src directory of this 
+release) to be installed in your "/usr/local/bin" area.  If your system path 
+is different or if you have repfind or repeatCluster installed elsewhere, you 
+must change the path to these programs within the source code of repeatFinder.
+
+(line 35: my $REPUTER = "/usr/local/bin/repfind";)
+(line 36: my $CLUSTER = "/usr/local/bin/repeatCluster";)
+
+repeatFinder also requires installation of the TIGR::Foundation module, 
+which is distributed in the 'lib/' directory of the release.
+
+If you want repeatFinder installed at your site you must ask your system
+administrator to add the contents of the 'bin/' directory to your
+system path, and the contents of the 'lib/' directory to your perl
+module path.
+
+If you simply want to run the program from your directory, you must
+add the lib directory to the perl include path with the command:
+
+% setenv PERLLIB ${PERLLIB}:<home>/repeatFinder-3.7/lib
+
+under csh or tcsh 
+
+or:
+
+$ export PERLLIB=$PERLLIB:<home>/repeatFinder-3.7/lib
+
+under sh or bash.
+
+<home> represents the path to the directory where you uncompressed
+repeatFinder
+
+Similarly you can add the executable to your path with the commands:
+
+% setenv PATH ${PATH}:<home>/repeatFinder-3.7/bin
+
+or:
+
+$ export PATH=$PATH:<home>/repeatFinder-3.7/bin
+
+Then you can simply type 'repeatFinder' to run the program.
+
+FILE-TO-FILE 
+-------------
+
+To run in a file-to-file context, run repeatFinder with the -in option:
+
+% repeatFinder -in file.fasta 
+
+default output is file.fasta.repeats
+
+example output:
+
+#asmId	repName	end5	end3	rClass
+#-----	-------	----	----	------
+30515	RPT1A	53	690	1
+30520	RPT1B	8755	9392	1
+30511	RPT2A	78	634	2
+30532	RPT2B	1390	1895	2
+30514	RPT3A	1957	2465	3
+30521	RPT3B	65	574	3
+30511	RPT4A	1779	2001	4
+
+asmId = sequence identifier
+repName = Unique name given to a repeat unit
+end5 = left coordinate on asmId 
+end3 = right coordinate on asmId
+rClass = Class of repeat to which the unit belongs.  A class is
+a cluster of units that share similar nucleotide characteristics.
+
+To view available options, run:
+
+% repeatFinder -h
+
+Only the -in "input_params" option is valid outside TIGR.  No db_params option
+is applicable outside TIGR.  All "repeat_options" are available everywhere.
+
+
+SUPPORT 
+------- 
+You can find a comment form on the TIGR website under
+"http://www.tigr.org/software", however please bear in mind that the
+software is provided without any guarantees of support.  Please also
+check the attached copyright notice.
+
+COPYRIGHT
+---------
+Copyright @ 2002, The Institute for Genomic Research (TIGR).  All
+rights reserved.
+
+This software is provided "AS IS".  TIGR makes no warranties, express
+or implied, including no representation or warranty with respect to
+the performance of the software and derivatives or their safety,
+effectiveness, or commercial viability.  TIGR does not warrant the
+merchantability or fitness of the software and derivatives for any
+particular purpose, or that they may be exploited without infringing
+the copyrights, patent rights or property rights of others. TIGR shall
+not be liable for any claim, demand or action for any loss, harm,
+illness or other damage or injury arising from access to or use of the
+software or associated information, including without limitation any
+direct, indirect, incidental, exemplary, special or consequential
+damages.
+
+This software program may not be sold, leased, transferred, exported
+or otherwise disclaimed to anyone, in whole or in part, without the
+prior written consent of TIGR.
+
+LICENSE
+-------
+NON-EXCLUSIVE SOFTWARE LICENSE AGREEMENT
+
+* The Institute for Genomic Research (TIGR) hereby grants to Licensee a
+nonexclusive, royalty-free license to use, modify and prepare derivative
+works of TIGR Software, which license shall become effective upon
+Licensee's acceptance of the terms of this Agreement and the transfer of
+access instructions to the TIGR Software to Licensee by TIGR.
+
+* "TIGR Software" shall mean the copyrighted software provided by TIGR
+toLicensee that has not been modified by Licensee.  TIGR Software shall be
+provided to Licensee either as source code or object code.  TIGR
+Software may have been developed with grant support from the U.S. Government.
+
+* "Modified TIGR Software" shall mean TIGR Software that has been
+modified by Licensee in accordance with the license granted provided under this
+Agreement.  Licensee shall be free to distribute both TIGR Software and
+Modified TIGR Software, provided that all of the original copyright
+notices and associated disclaimers are duplicated and included with the
+software.
+
+* Title, ownership rights, and intellectual property rights in and to
+TIGR Software shall remain in TIGR or its suppliers, subject to the license
+granted herein. TIGR Software is protected by copyright laws of the
+United States, and under international treaties. Licensee agrees to keep all
+copyright notices affixed to the software (including any back-up copy).
+
+* Licensee acknowledges that TIGR Software is experimental. TIGR
+Software IS PROVIDED "AS IS," AND TIGR MAKES NO REPRESENTATION OR WARRANTY,
+EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION ANY WARRANTIES OF
+MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE OR NONINFRINGEMENT.
+
+* Neither party shall be liable for any claim, demand or action for any
+loss, harm, illness or other damage or injury arising from access to or
+use of TIGR Software or associated information, including without limitation
+any direct, indirect, incidental, exemplary, special or consequential
+damages, even if advised of the possibility of such damages.
+
+* Licensee agrees to cite TIGR and the TIGR Software, in any
+publication, presentation or other work for which TIGR Software was utilized to
+produce or confirm results which are the subject of the publication,
+presentation or work (including the derivation or processing of data to be 
+included in the publication, presentation or work).
+
+* Each party is acting as an independent contractor and not as an agent,
+partner, or joint venturer with the other party for any purpose. Neither
+party shall have any right, power or authority to act or create any
+obligation, express or implied, on behalf of the other.
+
+* This Agreement sets forth the entire agreement between the parties
+with respect to the subject matter hereof. No supplement, modification or
+amendment of this Agreement shall be binding, unless in writing signed
+by a duly authorized representative of each party to the Agreement.
